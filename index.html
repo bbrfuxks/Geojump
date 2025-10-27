@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Geometry Texture Runner — Demo</title>
+  <link href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&display=swap" rel="stylesheet">
+  <style>
+    :root{
+      --width:1000px;
+      --height:650px;
+      --bg:#0b6bd6;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#0b6bd6,#074fa6);display:flex;align-items:center;justify-content:center;font-family:Inter,system-ui,Arial,Helvetica,sans-serif}
+    .wrap{width:var(--width);height:var(--height);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}
+    canvas{display:block;border-radius:12px;box-shadow:0 12px 28px rgba(0,0,0,0.45)}
+    .hud{position:absolute;left:24px;top:18px;color:#fff;user-select:none}
+    .controls{position:absolute;right:22px;top:18px;color:#fff}
+    .btn{background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);padding:8px 12px;border-radius:8px;margin-left:8px;color:#fff;cursor:pointer}
+    .note{position:fixed;left:18px;bottom:12px;color:#fff;font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game" width="960" height="600" role="img" aria-label="Geometry-style runner"></canvas>
+    <div class="hud" id="hud"></div>
+    <div class="controls">
+      <button id="btnRestart" class="btn">Restart</button>
+      <button id="btnMute" class="btn">Mute</button>
+    </div>
+  </div>
+  <div class="note">Tap / Click to jump. This single file contains the full textured look & gameplay.</div>
+
+<script>
+/*
+  Geometry Texture Runner
+  - One-file HTML + JS canvas game
+  - Click/tap to jump (one-touch)
+  - Procedural textured background, neon frame, spikes, platforms
+  - Score & restart
+*/
+
+/* --------- Setup --------- */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const hud = document.getElementById('hud');
+const btnRestart = document.getElementById('btnRestart');
+const btnMute = document.getElementById('btnMute');
+
+let muted = false;
+btnMute.onclick = () => { muted = !muted; btnMute.textContent = muted ? 'Unmute' : 'Mute'; }
+
+let running = true;
+
+/* ------- Audio (optional simple beeps) ------- */
+function beep(freq, duration=0.08, vol=0.08){
+  if(muted) return;
+  try{
+    const ctxAudio = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctxAudio.createOscillator();
+    const g = ctxAudio.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.value = vol;
+    o.connect(g); g.connect(ctxAudio.destination);
+    o.start();
+    setTimeout(()=>{ o.stop(); ctxAudio.close(); }, duration*1000);
+  }catch(e){}
+}
+
+/* ------- Utilities ------- */
+function roundRectPath(x,y,w,h,r){
+  const rr = Math.min(r,w/2,h/2);
+  ctx.moveTo(x+rr,y);
+  ctx.arcTo(x+w,y,x+w,y+h,rr);
+  ctx.arcTo(x+w,y+h,x,y+h,rr);
+  ctx.arcTo(x,y+h,x,y,rr);
+  ctx.arcTo(x,y,x+w,y,rr);
+}
+
+/* ------- Procedural textures & background shapes ------- */
+const noiseCanvas = document.createElement('canvas');
+noiseCanvas.width = W; noiseCanvas.height = H; const nctx = noiseCanvas.getContext('2d');
+
+function genNoise() {
+  const img = nctx.createImageData(W,H);
+  const data = img.data;
+  for(let i=0;i<data.length;i+=4){
+    const v = Math.random()*40|0;
+    data[i]=255; data[i+1]=255; data[i+2]=255; data[i+3]=v;
+  }
+  nctx.putImageData(img,0,0);
+}
+genNoise();
+setInterval(genNoise, 2200);
+
+/* background rectangles (subtle) */
+function drawBackground(){
+  // base magenta-pink gradient adapted from screenshot
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#ff4aa6'); g.addColorStop(0.5,'#e8327a'); g.addColorStop(1,'#c81668');
+  ctx.fillStyle = g;
+  roundRectPath(0,0,W,H,12);
+  ctx.fill();
+
+  // translucent rectangles grid
+  ctx.save();
+  ctx.globalAlpha = 0.06;
+  ctx.fillStyle = '#000';
+  const sizes = [160,120,200,90];
+  for(let i=0;i<10;i++){
+    const w = sizes[i%sizes.length];
+    const h = w*(0.5 + (i%3)*0.12);
+    const x = (i*73)%(W-w);
+    const y = 30 + ((i*47)%(H-200));
+    ctx.fillRect(x,y,w,h);
+  }
+  ctx.restore();
+
+  // diagonal soft light bands
+  ctx.save();
+  ctx.globalAlpha = 0.08;
+  ctx.fillStyle = '#fff';
+  for(let i=-2;i<6;i++){
+    ctx.fillRect(i*170,0,60,H*1.2);
+  }
+  ctx.restore();
+}
+
+/* -------- Frame & neon border -------- */
+function drawFrame(){
+  // outer dark stroke for depth
+  ctx.save();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#0b0b0b';
+  roundRectPath(0,0,W,H,12);
+  ctx.stroke();
+  ctx.restore();
+
+  // inner neon border
+  ctx.save();
+  ctx.lineWidth = 6;
+  const neon = ctx.createLinearGradient(0,0,W,0);
+  neon.addColorStop(0,'#a6ff00'); neon.addColorStop(0.5,'#00ffcc'); neon.addColorStop(1,'#a6ff00');
+  ctx.strokeStyle = neon;
+  roundRectPath(10,10,W-20,H-20,8);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* -------- Ground spikes (silhouette) -------- */
+function drawSpikes(){
+  const baseY = H - 140;
+  ctx.save();
+  // silhouette ground
+  ctx.fillStyle = '#0b0b0b';
+  ctx.fillRect(0,baseY+6,W,60);
+
+  // spikes gradient fill
+  const g = ctx.createLinearGradient(0,baseY-80,0,baseY+20);
+  g.addColorStop(0,'#ffd95a'); g.addColorStop(1,'#ff7b3b');
+  ctx.fillStyle = g;
+
+  ctx.beginPath();
+  let x = 0;
+  while(x < W){
+    const spikeW = 12 + (Math.random()*18|0);
+    ctx.moveTo(x,baseY+6);
+    ctx.lineTo(x + spikeW/2, baseY - (10 + Math.random()*40));
+    ctx.lineTo(x + spikeW, baseY+6);
+    x += spikeW + (Math.random()*6|0);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/* -------- Platforms & obstacles -------- */
+const staticPlatforms = [
+  {x:120,y:270,w:94,h:16},
+  {x:260,y:350,w:120,h:16},
+  {x:500,y:210,w:160,h:16},
+  {x:720,y:280,w:100,h:16}
+];
+const dynamicObstacles = [
+  // triangles (x,y is top-left approximation)
+  {x:740,y:170,w:24,h:40}
+];
+
+function drawPlatforms(){
+  ctx.save();
+  ctx.lineWidth = 6;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.fillStyle = '#111';
+  staticPlatforms.forEach(p=>{
+    ctx.beginPath();
+    roundRectPath(p.x,p.y,p.w,p.h,6);
+    ctx.fill();
+    ctx.stroke();
+
+    // inner highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(p.x+6,p.y+6,p.w-12,p.h-8);
+    ctx.fillStyle = '#111';
+  });
+
+  // triangle spikes on top of platform
+  dynamicObstacles.forEach(o=>{
+    ctx.beginPath();
+    ctx.moveTo(o.x, o.y + o.h);
+    ctx.lineTo(o.x + o.w/2, o.y);
+    ctx.lineTo(o.x + o.w, o.y + o.h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  ctx.restore();
+}
+
+/* -------- Player cube & particles -------- */
+const player = {
+  x:180, y:240, w:36, h:36,
+  vy:0, onGround:false, rotation:0
+};
+const particles = [];
+
+function spawnParticles(px,py){
+  for(let i=0;i<5;i++){
+    particles.push({
+      x: px + (Math.random()*10-6),
+      y: py + (Math.random()*6-2),
+      vx: -0.5 - Math.random()*1.2,
+      vy: -1.4 - Math.random()*0.8,
+      life: 30 + Math.random()*30
+    });
+  }
+}
+
+/* simple AABB collision check */
+function aabb(ax,ay,aw,ah,bx,by,bw,bh){
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+/* check collision with spikes triangle(s) approximate by bounding box for simplicity */
+function checkSpikesCollision(){
+  // approximate triangles by rectangles at their bounding boxes
+  for(const o of dynamicObstacles){
+    const bx = o.x, by = o.y, bw = o.w, bh = o.h;
+    if(aabb(player.x, player.y, player.w, player.h, bx, by, bw, bh)) return true;
+  }
+  // ground spikes area (bottom row)
+  const baseSpikesTop = H - 140 - 6;
+  if(player.y + player.h > baseSpikesTop) return true;
+  return false;
+}
+
+/* ------- Goal object (right side) ------- */
+const goal = {x: W - 70, y: 90, r: 22};
+
+/* ------- Gameplay settings ------- */
+const gravity = 0.9;
+const jumpVel = -14;
+let score = 0;
+let best = localStorage.getItem('geom_best') || 0;
+
+/* ------- Input handling (one-touch jump) ------- */
+function jump(){
+  if(!running) return;
+  player.vy = jumpVel;
+  spawnParticles(player.x-8, player.y + player.h/2);
+  beep(550,0.06,0.06);
+}
+canvas.addEventListener('mousedown', e => { jump(); });
+canvas.addEventListener('touchstart', e => { e.preventDefault(); jump(); }, {passive:false});
+document.addEventListener('keydown', e => { if(e.code === 'Space') jump(); });
+
+btnRestart.onclick = () => restart();
+
+/* ------- Game reset/restart ------- */
+function restart(){
+  player.x = 180; player.y = 240; player.vy = 0; player.rotation = 0;
+  score = 0; running = true;
+  beep(800,0.08,0.08);
+}
+
+/* ------- Render functions ------- */
+let t = 0;
+function drawPlayer(){
+  ctx.save();
+  const px = player.x + player.w/2;
+  const py = player.y + player.h/2;
+  player.rotation = Math.sin(t*2)*0.35;
+  ctx.translate(px,py);
+  ctx.rotate(player.rotation);
+  // outer neon square border
+  ctx.fillStyle = '#1fe02f';
+  roundRectPath(-player.w/2 - 6, -player.h/2 - 6, player.w + 12, player.h + 12, 8);
+  ctx.fill();
+
+  // inner face
+  ctx.fillStyle = '#0b5d20';
+  roundRectPath(-player.w/2, -player.h/2, player.w, player.h, 6);
+  ctx.fill();
+
+  // face eyes (simple)
+  ctx.fillStyle = '#00ffd8';
+  ctx.fillRect(-6, -4, 6, 6);
+  ctx.fillRect(4, -4, 6, 6);
+  ctx.restore();
+
+  // particles
+  for(let i = particles.length - 1; i >= 0; i--){
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.vy += 0.06; p.life--;
+    ctx.globalAlpha = Math.max(0, p.life / 50);
+    ctx.fillStyle = '#ffd84a';
+    ctx.fillRect(p.x, p.y, 3, 3);
+    ctx.globalAlpha = 1;
+    if(p.life <= 0) particles.splice(i,1);
+  }
+}
+
+/* ------- Goal drawing ------- */
+function drawGoal(){
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(goal.x, goal.y, goal.r, 0, Math.PI*2);
+  ctx.fillStyle = '#ffd84a';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.stroke();
+
+  // rings
+  ctx.globalAlpha = 0.16;
+  for(let i=1;i<4;i++){
+    ctx.beginPath();
+    ctx.arc(goal.x, goal.y, goal.r + 8*i, 0, Math.PI*2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* ------- HUD ------- */
+function updateHUD(){
+  hud.innerHTML = `<div style="font-weight:700;font-size:18px">Score: ${score}</div>
+                   <div style="font-size:13px;margin-top:6px;opacity:0.9">Best: ${best}</div>`;
+}
+
+/* ------- Main loop ------- */
+let lastTime = 0;
+function update(dt){
+  if(!running) return;
+  // physics
+  player.vy += gravity;
+  player.y += player.vy;
+  // simple ground/platform collision
+  player.onGround = false;
+  staticPlatforms.forEach(p=>{
+    // collision if player's bottom passes into platform area and inside x range
+    if(player.x + player.w > p.x && player.x < p.x + p.w){
+      const prevBottom = player.y + player.h - player.vy;
+      const bottom = player.y + player.h;
+      if(prevBottom <= p.y + 2 && bottom >= p.y && player.vy >= 0){
+        player.y = p.y - player.h - 0.01;
+        player.vy = 0;
+        player.onGround = true;
+      }
+    }
+  });
+
+  // floor boundary (but there are spikes on floor)
+  if(player.y + player.h > H - 60){
+    player.y = H - 60 - player.h;
+    player.vy = 0;
+  }
+
+  // score increases slowly while alive
+  score += dt * 0.02;
+  if(score > best){
+    best = Math.floor(score);
+    localStorage.setItem('geom_best', best);
+  }
+
+  // move platforms & obstacles slightly left to simulate forward motion
+  const scrollSpeed = 1.4 + Math.min(score/200, 3.0);
+  staticPlatforms.forEach(p => { p.x -= scrollSpeed * dt * 0.03; if(p.x + p.w < -80) p.x = W + Math.random()*200; });
+  dynamicObstacles.forEach(o => { o.x -= scrollSpeed * dt * 0.03; if(o.x + o.w < -80) o.x = W + Math.random()*200; });
+
+  // check collisions with spikes or obstacles
+  if(checkSpikesCollision()){
+    running = false;
+    beep(200,0.18,0.15);
+  }
+
+  // reached goal
+  if(player.x + player.w > goal.x - goal.r && player.y + player.h/2 < goal.y + goal.r){
+    // simple win bounce
+    running = false;
+    beep(1200,0.12,0.12);
+  }
+}
+
+function render(now){
+  const dt = lastTime ? (now - lastTime) / 16.666 : 1;
+  lastTime = now;
+  t += 0.04 * dt;
+
+  // clear & draw scene
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+  // draw noise overlay (subtle)
+  ctx.save();
+  ctx.globalAlpha = 0.06;
+  ctx.drawImage(noiseCanvas,0,0);
+  ctx.restore();
+
+  drawFrame();
+  drawPlatforms();
+  drawSpikes();
+  drawGoal();
+
+  // update & draw player
+  update(dt);
+  drawPlayer();
+
+  // vignette
+  ctx.save();
+  const vg = ctx.createRadialGradient(W/2,H/2,10,W/2,H/2,Math.max(W,H));
+  vg.addColorStop(0,'rgba(0,0,0,0)');
+  vg.addColorStop(1,'rgba(0,0,0,0.28)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0,0,W,H);
+  ctx.restore();
+
+  // headline text
+  ctx.save();
+  ctx.font = '42px "Luckiest Guy", Impact, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'white';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+  const txt = 'SIMPLE ONE TOUCH GAME PLAY';
+  ctx.strokeText(txt, W/2, H - 40);
+  ctx.fillText(txt, W/2, H - 40);
+  ctx.restore();
+
+  updateHUD();
+
+  // continue loop
+  requestAnimationFrame(render);
+}
+
+// start
+restart();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
